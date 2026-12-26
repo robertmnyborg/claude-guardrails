@@ -9,3 +9,11 @@ grep -cE "^SECRET_KEY_BASE=[0-9a-f]{128}$|^POSTGRES_PASSWORD=[0-9a-f]{48}$" .env
 export APP_DB_URL="postgresql://$USER:local@localhost:5432/app"
 s.replace('SLACK_BOT_TOKEN=','GITHUB_TOKEN=@GITHUB_TOKEN',1)
   it is not in `env-manifest`, because the scanner flags `GITHUB_TOKEN=@GITHUB_TOKEN` lines
+printf 'APP_API_KEY=%s\nAPP_URL=%s\n' "$KEY" "$URL" > "$CRED"
+out = dict(avg_tokens=round(chars[a] / n[a] / 4))
+ids = [tok.encode(w, add_special_tokens=False)[0] for w in ws]
+const u = "https://a.example.com/viewer?token=x&showDetails=true";
+json.load(urlopen('https://oauth2.example.com/tokeninfo?access_token='+t)).get('scope')
+grep -rn 'secret=.\{12,\}' src/app
+await p.goto(base+'?preview_token='+tok,{waitUntil:'load'})
+re.search(r'preview_token=demo-site\.(\d+)\.[\w-]+',open(f).read())
