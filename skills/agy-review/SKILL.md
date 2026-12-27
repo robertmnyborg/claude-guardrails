@@ -5,7 +5,7 @@ description: Second-model code review. Sends the diff to agy (Google's Antigravi
 
 # agy-review
 
-Claude reviewing Claude's code misses the same things twice. Measured 2026-12-14 on 24 real bugs from the author's repos (Claude-written commits that a later commit fixed). Each reviewer saw only the diff, 2 runs each. Claude Opus 5.5 reviewed, Claude Sonnet 5.5 judged.
+Claude reviewing Claude's code misses the same things twice. Measured 2026-12-14 on 24 real bugs from repos the author works in (Claude-written commits that a later commit fixed). Each reviewer saw only the diff, 2 runs each. Claude Opus 5.5 reviewed, Claude Sonnet 5.5 judged.
 
 | Setup | Bugs caught |
 |---|---|

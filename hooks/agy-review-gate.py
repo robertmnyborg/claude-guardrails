@@ -1,7 +1,7 @@
 """agy-review-gate: PreToolUse(Bash). Blocks `pr create` (gh or gh-axi) until the
 agy-review skill has run on the current HEAD.
 
-Why: on 24 real bugs from the author's repos, Claude review + agy review caught 77% vs 67%
+Why: on 24 real bugs from repos the author works in, Claude review + agy review caught 77% vs 67%
 for two Claude reviews (2026-12-14, table in skills/agy-review/SKILL.md).
 A SKILL.md description is only a retrieval hint, so this is the trigger.
 

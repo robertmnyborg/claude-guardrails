@@ -160,7 +160,7 @@ Fixes the header records:
 
 The skill sends the diff to a second model, then has Claude check each finding against the code. The hook blocks `gh pr create` until that review has run on `HEAD` or one of its last 4 parents. Docs-only PRs pass, and `# skip-agy: <why>` in the command skips it with a logged reason.
 
-I took 24 real bugs from my own repos: Claude-written commits that a later commit fixed. Each reviewer saw only the diff, twice.
+I took 24 real bugs from repos I work in: Claude-written commits that a later commit fixed. Each reviewer saw only the diff, twice.
 
 | Setup | Bugs caught |
 |---|---|
