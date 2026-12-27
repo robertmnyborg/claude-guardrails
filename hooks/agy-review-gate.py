@@ -7,7 +7,7 @@ A SKILL.md description is only a retrieval hint, so this is the trigger.
 
 Predicate: command matches `(gh|gh-axi) ... pr create`, and ~/.claude/state/agy-review/<sha>
 is missing for HEAD and its 4 parents, and the diff against origin/main or the closest origin/*-dev touches a file that is not docs.
-Escapes: `skip-agy: <why>` anywhere in the command (logged); env CLAUDE_AGY_GATE=off.
+Escapes: a `# skip-agy: <why>` comment in the command (logged); env CLAUDE_AGY_GATE=off.
 Log: ~/.claude/hooks/agy-review-gate.log. Guardrail error refused: a code PR opened with no
 agy run and no stated reason. Tolerated: a config-only PR (json, yaml) gets blocked and
 needs `skip-agy:`.
@@ -34,31 +34,29 @@ def main():
     if os.environ.get("CLAUDE_AGY_GATE") == "off":
         return
     cmd = json.load(sys.stdin).get("tool_input", {}).get("command", "")
-    if not re.search(r"\b(gh|gh-axi)\b[^;&|]*\bpr\s+create\b", cmd):
+    if not re.search(r"\b(gh|gh-axi)\b[^;&|\n]*\bpr\s+create\b", cmd):
         return
-    m = re.search(r"(?:^|[;&|]\s*)cd\s+([^\s;&|]+)", cmd)
-    d = os.path.expanduser(m.group(1)) if m else os.getcwd()
+    d = os.getcwd()
+    for m in re.finditer(r"""(?:^|[;&|(\n])\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|)]+)""", cmd[:cmd.find("create")]):
+        d = os.path.join(d, os.path.expanduser(os.path.expandvars(m.group(1).strip("\"'"))))
     root = git(d, "rev-parse", "--show-toplevel")
     if not root:
         return
     sha = git(root, "rev-parse", "HEAD")
     # The review usually leads to fix commits, which change HEAD; accept a marker on any of
     # the last 5 commits so fixing what agy found does not force a second agy call.
-    for s in git(root, "rev-list", "-n", "5", "HEAD").split():
+    # Commits already on the base do not count: their review was for another PR.
+    bases = ["origin/main"] + git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/*-dev").split()
+    ranges = [(int(git(root, "rev-list", "--count", f"{b}..HEAD")), b) for b in bases if git(root, "merge-base", "HEAD", b)]
+    base = min(ranges)[1] if ranges else None
+    for s in git(root, "rev-list", "-n", "5", f"{base}..HEAD" if base else "HEAD").split():
         if os.path.exists(f"{STATE}/{s}"):
             log("reviewed", root, f"{sha[:10]} via {s[:10]}"); return
-    esc = re.search(r"skip-agy:\s*([^'\"\n]+)", cmd)
+    esc = re.search(r"#[ \t]*skip-agy:[ \t]*(\S[^'\"\n]*)", cmd)
     if esc:
         log("skip", root, esc.group(1).strip()[:200]); return
-    bases = ["origin/main"] + git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/*-dev").split()
-    changed = None
-    for b in bases:
-        mb = git(root, "merge-base", "HEAD", b)
-        if mb:
-            files = git(root, "diff", "--name-only", mb, "HEAD").split()
-            if changed is None or len(files) < len(changed):
-                changed = files
-    if changed is not None and changed and all(DOCS.search(f) for f in changed):
+    changed = git(root, "-c", "core.quotepath=false", "diff", "--name-only", f"{base}...HEAD").splitlines() if base else []
+    if changed and all(DOCS.search(f) for f in changed):
         log("docs-only", root, sha[:10]); return
     log("block", root, sha[:10])
     print(json.dumps({"hookSpecificOutput": {

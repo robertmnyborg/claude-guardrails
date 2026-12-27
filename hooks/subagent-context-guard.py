@@ -29,6 +29,8 @@ def last_context(path):
             u = json.loads(line)["message"]["usage"]
         except (ValueError, KeyError, TypeError):
             continue
+        if not isinstance(u, dict):
+            continue
         return sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     return 0
 
@@ -38,7 +40,7 @@ aid, tp = p.get("agent_id"), p.get("transcript_path")
 if not aid or not tp:
     sys.exit(0)
 hits = [tp] if os.path.basename(tp) == f"agent-{aid}.jsonl" else glob.glob(
-    os.path.join(tp[:-6], "subagents", "**", f"agent-{glob.escape(aid)}.jsonl"), recursive=True)
+    os.path.join(glob.escape(tp[:-6]), "subagents", "**", f"agent-{glob.escape(aid)}.jsonl"), recursive=True)
 if not hits or not os.path.exists(hits[0]):
     sys.exit(0)
 ctx = last_context(hits[0])

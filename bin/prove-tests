@@ -58,21 +58,31 @@ if [ "$FIX" = 1 ]; then
   restore() {
     while IFS= read -r f; do
       [ -z "$f" ] && continue
-      if [ -e "$BK/tree/$f" ]; then mkdir -p "$ROOT/$(dirname "$f")"; cp -p "$BK/tree/$f" "$ROOT/$f"
-      else rm -f "$ROOT/$f"; fi
+      rm -f "$ROOT/$f"
+      if [ -e "$BK/tree/$f" ] || [ -L "$BK/tree/$f" ]; then mkdir -p "$ROOT/$(dirname "$f")"; cp -pP "$BK/tree/$f" "$ROOT/$f"; fi
     done <<< "$SRC"
     rm -rf "$BK"
   }
+  # Back everything up before the traps exist: restore() deletes any file with no backup, so an
+  # interrupt halfway through the copy would delete work.
+  while IFS= read -r f; do
+    if [ -e "$ROOT/$f" ] || [ -L "$ROOT/$f" ]; then
+      mkdir -p "$BK/tree/$(dirname "$f")" && cp -pP "$ROOT/$f" "$BK/tree/$f" \
+        || { echo "✗ prove-tests --fix: could not back up $f; nothing was changed." >&2; exit 2; }
+    fi
+  done <<< "$SRC"
   trap 'restore; trap - EXIT; exit 130' INT TERM
   trap restore EXIT
   while IFS= read -r f; do
-    if [ -e "$ROOT/$f" ]; then mkdir -p "$BK/tree/$(dirname "$f")"; cp -p "$ROOT/$f" "$BK/tree/$f"; fi
-    if git -C "$ROOT" cat-file -e "HEAD:$f" 2>/dev/null; then
-      mkdir -p "$ROOT/$(dirname "$f")"; git -C "$ROOT" show "HEAD:$f" > "$ROOT/$f"
-    else rm -f "$ROOT/$f"; fi
+    rm -f "$ROOT/$f"
+    mode=$(git -C "$ROOT" ls-tree HEAD -- "$f" | cut -d' ' -f1)
+    [ -n "$mode" ] || continue
+    mkdir -p "$ROOT/$(dirname "$f")"
+    if [ "$mode" = 120000 ]; then ln -s "$(git -C "$ROOT" show "HEAD:$f")" "$ROOT/$f"
+    else git -C "$ROOT" show "HEAD:$f" > "$ROOT/$f"; [ "$mode" = 100755 ] && chmod +x "$ROOT/$f"; fi
   done <<< "$SRC"
   echo "▶ prove-tests --fix: red run on pre-fix code ($(printf '%s\n' "$SRC" | wc -l | tr -d ' ') file(s) reverted): $CMD" >&2
-  eval "$CMD" > "$LOG" 2>&1
+  (eval "$CMD") > "$LOG" 2>&1   # subshell: a `cd` in the command must not move this script
   RED_EXIT=$?
   RED_SHA=$(sha "$LOG")
   RED_INVALID=""
@@ -95,7 +105,7 @@ if [ "$FIX" = 1 ]; then
 fi
 
 FP="${TREE_FINGERPRINT:-$HOME/.claude/hooks/tree-fingerprint.sh}"
-TREE_BEFORE=$("$FP" "$ROOT")
+TREE_BEFORE=$("$FP" "$ROOT") || true   # empty outside a git repo
 echo "▶ prove-tests: $CMD" >&2
 set +e
 eval "$CMD" 2>&1 | tee "$LOG"
@@ -106,7 +116,7 @@ HASH=$(shasum -a 256 "$LOG" 2>/dev/null | awk '{print $1}')
 [ -z "$HASH" ] && HASH=$(sha256sum "$LOG" 2>/dev/null | awk '{print $1}')
 STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Taken after the run, so tests that write snapshots do not invalidate their own evidence.
-TREE=$("$FP" "$ROOT")
+TREE=$("$FP" "$ROOT") || true
 [ "$TREE" = "$TREE_BEFORE" ] || echo "⚠ prove-tests: files changed during the run. If you edited code meanwhile, run this again." >&2
 
 jq -nc --arg cmd "$CMD" --argjson exit "$EXIT" --arg sha "$HASH" \
@@ -124,7 +134,7 @@ else
 fi
 # Keep the marker out of commits via the local exclude file, never the tracked .gitignore.
 # --git-path resolves to the shared exclude file in linked worktrees too.
-EXCLUDE=$(git -C "$ROOT" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null)
+EXCLUDE=$(git -C "$ROOT" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null) || true
 if [ -n "$EXCLUDE" ] && ! grep -qxF '.claude-verified' "$EXCLUDE" 2>/dev/null; then
   mkdir -p "$(dirname "$EXCLUDE")"
   echo '.claude-verified' >> "$EXCLUDE"

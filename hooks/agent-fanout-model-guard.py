@@ -9,7 +9,7 @@
 # PREDICATE: same session, same first 60 prompt characters, 4th or later Agent call, and
 # no `model` key -> deny. Passing any model (including "opus", when the judgment really
 # needs it) is allowed. Calls 1-3 always pass, so a pilot batch runs unchanged.
-import json, os, sys
+import fcntl, json, os, sys
 
 p = json.load(sys.stdin)
 if p.get('tool_name') != 'Agent':
@@ -17,12 +17,14 @@ if p.get('tool_name') != 'Agent':
 inp = p.get('tool_input') or {}
 key = (inp.get('prompt') or '')[:60]
 state = f"/tmp/agent-fanout-{p.get('session_id', 'x')}.json"
-try:
-    counts = json.load(open(state))
-except Exception:
-    counts = {}
-counts[key] = counts.get(key, 0) + 1
-json.dump(counts, open(state, 'w'))
+with open(state, 'a+') as f:  # locked: one turn can launch many Agent calls at once
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    counts = json.loads(f.read() or '{}')
+    counts[key] = counts.get(key, 0) + 1
+    f.seek(0)
+    f.truncate()
+    f.write(json.dumps(counts))
 if counts[key] >= 4 and not inp.get('model'):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",

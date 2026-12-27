@@ -25,7 +25,7 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // empty' 2>/dev/null)
 # only care about real commits (ignore commit --amend metadata-only, -h, etc.)
 # Options may carry a separate value (`git -C <dir> commit`, `git -c k=v commit`); before
 # 2026-12-18 that form did not match and skipped the gate.
-ARG="(\"[^\"]*\"|'[^']*'|[^[:space:];&|]+)"
+ARG="((\"[^\"]*\"|'[^']*'|[^[:space:];&|\"'])+)"
 printf '%s' "$CMD" | grep -qE "(^|[;&|(/[:space:]])git([[:space:]]+(-[Cc][[:space:]]+$ARG|-[^[:space:]]+))*[[:space:]]+commit([[:space:];&|)]|\$)" || exit 0
 
 # The commit may target another repo: `cd <dir> && git ...` or `git -C <dir> ...`.
@@ -33,7 +33,7 @@ printf '%s' "$CMD" | grep -qE "(^|[;&|(/[:space:]])git([[:space:]]+(-[Cc][[:spac
 # one repo was checked against a different repo's 166-minute-old marker).
 DIR=$(printf '%s' "$CMD" | grep -oE "git[[:space:]]+-C[[:space:]]+$ARG([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*=[^[:space:]]*)?)*[[:space:]]+commit" | tail -1 | sed -E "s/^git[[:space:]]+-C[[:space:]]+$ARG.*/\1/")
 if [ -z "$DIR" ]; then  # leading `cd <dir>`, optionally after `W=/path &&`
-  LEAD="^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=$ARG[[:space:];&]+)*cd[[:space:]]+"
+  LEAD="^[[:space:](]*([A-Za-z_][A-Za-z0-9_]*=$ARG[[:space:];&]+)*cd[[:space:]]+"
   DIR=$(printf '%s' "$CMD" | grep -oE "$LEAD$ARG" | head -1 | sed -E "s/$LEAD//")
 fi
 DIR="${DIR#[\"\']}"; DIR="${DIR%[\"\']}"
@@ -44,7 +44,7 @@ if [ -n "$VAR" ]; then
   VAL="${VAL#[\"\']}"; VAL="${VAL%[\"\']}"
   [ -n "$VAL" ] && DIR="$VAL$(printf '%s' "$DIR" | sed -E 's/^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?//')"
 fi
-DIR="${DIR/#\~/$HOME}"; DIR="${DIR/#\$HOME/$HOME}"
+DIR="${DIR/#\~/$HOME}"; DIR="${DIR/#\$HOME/$HOME}"; DIR="${DIR/#\$\{HOME\}/$HOME}"
 ROOT=$(git -C "${DIR:-.}" rev-parse --show-toplevel 2>/dev/null) || {
   printf '%s\tunresolved-path\t%s\n' "$(date -u +%FT%TZ)" "$DIR" >> "${COMMIT_GATE_LOG:-$HOME/.claude/hooks/commit-gate.log}"; exit 0; }
 
@@ -109,7 +109,7 @@ STALE_MIN="${CLAUDE_COMMIT_GATE_STALE_MIN:-120}"   # evidence older than this ma
 # CONTEXT.md / README / CLAUDE.md appends, each costing a turn plus a full test run).
 # Conservative: every path git could commit (staged, unstaged, untracked) must be
 # .md/.txt, so a code file anywhere in the tree keeps the gate on.
-CHANGED=$(git -C "$ROOT" status --porcelain --untracked-files=all 2>/dev/null | cut -c4- | sed 's/.* -> //')
+CHANGED=$(git -C "$ROOT" status --porcelain --untracked-files=all 2>/dev/null | cut -c4- | sed 's/.* -> //; s/^"//; s/"$//')
 if [ -n "$CHANGED" ] && ! printf '%s\n' "$CHANGED" | grep -qvE '\.(md|txt)"?$'; then
   printf '%s\tdocs-only\t%s\n' "$(date -u +%FT%TZ)" "$ROOT" >> "${COMMIT_GATE_LOG:-$HOME/.claude/hooks/commit-gate.log}"
   flush

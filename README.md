@@ -229,7 +229,7 @@ Replace these with your own skills. Each rule should name the false fire it acce
 bash tests/run-all.sh
 ```
 
-This runs 128 cases: 27 for the secret scanner, 50 for the commit gate and `prove-tests`, and 51 for the other hooks. After you change `secret-scan`, add the line that motivated the change to `clean.txt` or `dirty.enc` (ROT13 plus line reversal; see `run.sh`, so the fake secrets do not trip push protection) before you change the regex.
+This runs 140 cases: 27 for the secret scanner, 57 for the commit gate and `prove-tests`, and 56 for the other hooks. After you change `secret-scan`, add the line that motivated the change to `clean.txt` or `dirty.enc` (ROT13 plus line reversal; see `run.sh`, so the fake secrets do not trip push protection) before you change the regex.
 
 ## Design rules these hooks follow
 

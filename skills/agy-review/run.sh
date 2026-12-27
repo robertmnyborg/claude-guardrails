@@ -8,7 +8,7 @@
 # and appends a run row to ~/.claude/state/agy-review/log.jsonl.
 set -euo pipefail
 STATE="${AGY_REVIEW_STATE:-$HOME/.claude/state/agy-review}"; mkdir -p "$STATE"
-if [ -n "${1:-}" ]; then base="$1"
+if [ -n "${1:-}" ]; then base=$(git merge-base HEAD "$1")
 else
   best=""; bestn=999999
   for ref in origin/main $(git for-each-ref --format='%(refname:short)' 'refs/remotes/origin/*-dev'); do
@@ -19,8 +19,8 @@ else
   base="${best:?no origin/main or origin/*-dev to diff against; pass a base ref}"
 fi
 sha=$(git rev-parse HEAD); repo=$(basename "$(git rev-parse --show-toplevel)")
-msg=$(git log --format='%B' "$base"..HEAD | head -60)
-diff=$(git diff "$base" -- . ':(exclude)*.lock' ':(exclude)package-lock.json' ':(exclude)pnpm-lock.yaml')
+msg=$(git log --format='%B' "$base"..HEAD | sed -n 1,60p)   # sed reads to the end; head would stop git with SIGPIPE
+diff=$(git diff "$base" -- :/ ':(top,exclude)*.lock' ':(top,exclude)*package-lock.json' ':(top,exclude)*pnpm-lock.yaml')
 [ -z "$diff" ] && { echo "NO_DIFF against $base" >&2; exit 2; }
 if [ "${#diff}" -gt 60000 ]; then
   echo "DIFF_TOO_LARGE: ${#diff} chars (measured up to 60000). Rerun per commit or stack layer with a closer base ref." >&2
@@ -36,7 +36,7 @@ $msg
 $diff
 "
 tmp=$(mktemp -d); cd "$tmp"
-out=$(agy -p "$prompt" --output-format json --print-timeout 600s --disable-slash-commands 2>&1) || true
+out=$(agy -p "$prompt" --output-format json --print-timeout 600s --disable-slash-commands 2>"$tmp/err") || true
 status=$(printf '%s' "$out" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("status","ERROR"))
 except Exception: print("ERROR")')
@@ -48,5 +48,5 @@ printf '{"ts":"%s","repo":"%s","sha":"%s","status":"%s","diff_chars":%d}\n' \
 if [ "$status" = SUCCESS ]; then
   printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["response"])'
 else
-  echo "AGY_FAILED: $(printf '%s' "$out" | tail -c 500)"
+  echo "AGY_FAILED: $(printf '%s' "$out" | cat - "$tmp/err" | tail -c 500)"
 fi

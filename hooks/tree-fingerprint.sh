@@ -14,5 +14,5 @@ export GIT_INDEX_FILE="$D/index"
 git -C "$ROOT" -c advice.addEmbeddedRepo=false -c core.safecrlf=false add -A . 2>"$D/err" \
   || { cat "$D/err" >&2; exit 1; }
 git -C "$ROOT" ls-files -s > "$D/list" || exit 1
-grep -vE '(\.(md|txt)"?$)|'$'\t''"?(\.claude-verified|\.claude-visual/)' "$D/list" \
+{ grep -vE '(\.(md|txt)"?$)|'$'\t''"?(\.claude-verified|\.claude-visual/)' "$D/list" || true; } \
   | if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi | awk '{print $1}'
