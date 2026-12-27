@@ -23,7 +23,7 @@
 #
 # PREDICATE (a regex, not a classifier)
 # Deny when a Bash command chains `sleep N` (N >= SLEEP_GUARD_MIN_SECS, default
-# 10) to another command. Exempt the documented correct pattern: a sleep inside
+# 30) to another command. Exempt the documented correct pattern: a sleep inside
 # an until/while/for poll loop, which is what the replacement advice tells you
 # to write.
 #
@@ -31,7 +31,7 @@
 # Refuses false negatives. A missed long blocking sleep burns wall-clock and
 # tokens at scale (48 in one session). A false block costs one retry and the
 # model has two documented alternatives that are strictly better. Short sleeps
-# (< 10s) and loop-internal sleeps stay free, so the common legitimate uses
+# (< 30s) and loop-internal sleeps stay free, so the common legitimate uses
 # (`sleep 2` between polls, `open -a X && sleep 3`) never trip it.
 #
 # ROLLBACK: remove the PreToolUse Bash entry for this file from
@@ -48,7 +48,9 @@
 #   allow: 'tail -3 enrich.log'               (no sleep)
 set -uo pipefail
 
-MIN_BLOCK_SECS="${SLEEP_GUARD_MIN_SECS:-10}"
+# 2026-12-26: default raised from 10. Of 35 blocks in 33 sessions that week, 18 were pauses of 10-25 s (a server or
+# app starting), where the refused call and its retry cost about as much time as the pause.
+MIN_BLOCK_SECS="${SLEEP_GUARD_MIN_SECS:-30}"
 
 PAYLOAD=$(cat)
 CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // empty' 2>/dev/null)
@@ -58,7 +60,11 @@ CMD=$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.command // empty' 2>/dev/null)
 # (until / while / `for VAR in ...`). A bounded for-loop with a break is the
 # until-loop with a cap, and the 09-05 sweep found it was the guard's only
 # false positive.
-if printf '%s' "$CMD" | grep -qE '(^|[;&|[:space:]])(until|while)[[:space:]]|(^|[;&|[:space:]])for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]]'; then
+# A backgrounded command never blocks the foreground: `sleep 420; echo done` with
+# run_in_background is a timer that wakes the session. 2 of one week's 6 fires were this.
+[ "$(printf '%s' "$PAYLOAD" | jq -r '.tool_input.run_in_background // false' 2>/dev/null)" = "true" ] && exit 0
+
+if printf '%s' "$CMD" | grep -qE "(^|[;&|[:space:]'\"(])(until|while)[[:space:]]|(^|[;&|[:space:]'\"(])for[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]+in[[:space:]]"; then
   exit 0
 fi
 

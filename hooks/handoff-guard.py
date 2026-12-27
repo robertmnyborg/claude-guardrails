@@ -8,11 +8,19 @@
 # Origin: a CLAUDE.md rule ("free lookups are never a question for the user") kept failing. One
 # reply ended "say 'check X' and I'll look", handing the user a 2-minute `git show` the model
 # could have run itself. The prose rule stayed; this hook is what makes it fire.
+# 2026-12-18: a reply that asks for a yes to post, send, spend, delete, merge or touch prod passes.
+# In 30 days 98 of 148 blocks only reworded the reply; this skips 55 of those, and 15 of the 50 that
+# led to work.
 # Log path: HANDOFF_GUARD_LOG (default ~/.claude/hooks/handoff-guard.log).
 import json, re, sys, os, datetime
 
 HANDOFF = re.compile(
     r"(next action:|\b(reply|say|type|tell me|send me|paste|confirm)\b[^.\n]{0,120}\band I(?:'ll| will)\b|want me to\b[^.\n]*\?)",
+    re.I,
+)
+NEEDS_YES = re.compile(
+    r"\b(send|sent|post|DM|email|e-mail|publish|message|reply to|deploys?|prod|production|merg(?:e|ing)|releas(?:e|ing)"
+    r"|delet(?:e|ing)|spend|paid|costs?|approve[ds]?)\b|\$\d",
     re.I,
 )
 LOG = os.path.expanduser(os.environ.get("HANDOFF_GUARD_LOG", "~/.claude/hooks/handoff-guard.log"))
@@ -39,7 +47,12 @@ msg = data.get("last_assistant_message") or ""
 if not msg and data.get("transcript_path"):
     msg = last_assistant_text(data["transcript_path"])
 tail = msg.strip()[-600:]
-m = HANDOFF.search(tail)
+def asks_for_yes(m):
+    line = re.sub(r"^(send me|paste)\b", "", tail[m.start():].split("\n")[0], flags=re.I)
+    return bool(NEEDS_YES.search(line))
+
+
+m = next((x for x in HANDOFF.finditer(tail) if not asks_for_yes(x)), None)
 if not m:
     sys.exit(0)
 with open(LOG, "a") as f:

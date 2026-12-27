@@ -6,7 +6,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/ccguard.XXXXXX")
 mkdir -p "$T/p/demo" "$T/p/done" "$T/p/skipme"
 export CHECKPOINT_ROOT="$T/p" CHECKPOINT_SKIP=skipme CHECKPOINT_LOG="$T/log/guard.log"
 mkdir -p "$T/log"
-w() { printf '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"%s"}}]}}\n' "$1"; }
+w() { printf '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"%s"}}]}}\n' "$1"; }
 { w "$T/p/demo/a.md"; w "$T/p/skipme/x.ts"; w "$T/p/done/b.md"; w "$T/p/done/CONTEXT.md"; w "/etc/hosts"; } > "$T/t.jsonl"
 run() { printf '{"transcript_path":"%s","session_id":"%s"}' "$T/t.jsonl" "$1" | python3 "$H"; }
 out=$(run s1)

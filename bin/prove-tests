@@ -10,16 +10,102 @@
 # Usage:  prove-tests "<test command>"
 #   e.g.  prove-tests "npm test"
 #         prove-tests "pytest -q"
-#         prove-tests npm test        (unquoted args are joined — retro sweep 2026-07-25:
+#         prove-tests npm test        (unquoted args are joined — 2026-07-25:
 #                                      `prove-tests npm test` used to run bare `npm`, which
 #                                      printed help and wrote a failing evidence marker)
+#
+# Bug fixes:  prove-tests --fix "<test command>"
+#   First proves the new regression test FAILS on the pre-fix code, then that the
+#   suite passes with the fix. Red run: every changed non-test file is put back to
+#   HEAD in the working tree (new files moved aside, deleted ones restored), the
+#   changed test files stay, and the command must exit non-zero because a test ran and
+#   failed: import errors, missing commands and empty runs are rejected. The tree is then
+#   restored from a backup (also on Ctrl-C or error); the index is never touched.
+#   The marker gains a `fix` record; commit-evidence-gate requires it on fix: commits.
 set -uo pipefail
-[ $# -ge 1 ] || { echo "usage: prove-tests \"<test command>\"" >&2; exit 2; }
+FIX=0
+[ "${1:-}" = "--fix" ] && { FIX=1; shift; }
+[ $# -ge 1 ] || { echo "usage: prove-tests [--fix] \"<test command>\"" >&2; exit 2; }
 CMD="$*"
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 MARK="$ROOT/.claude-verified"
-LOG=$(mktemp)
+LOG=$(mktemp "${TMPDIR:-/tmp}/prove-tests.XXXXXX")
+sha() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | awk '{print $1}'; }
 
+# Test-file pattern shared with commit-evidence-gate's fix check.
+TEST_RE='(^|/)(tests?|__tests__|spec|specs)/|(^|/)test_[^/]*\.py$|_test\.(py|go|rb|exs?)$|\.(test|spec)\.[cm]?[jt]sx?$|Tests?\.(java|kt|swift|cs)$'
+# A red run only counts if the test ran. Prints the reason when the pre-fix failure is a
+# missing command, no tests, or code that could not load (the fix added the name the test
+# imports). Any assertion failure in the same output makes the run count.
+LOAD_RE="ImportError|ModuleNotFoundError|module '[^']+' has no attribute|Cannot find (module|package)|Failed to resolve import|does not provide an export named|has no exported member|\(0 ?, ?[A-Za-z0-9_\$.]+\) is not a (function|constructor)|prove-tests: line [0-9]+: .*(command not found|No such file)|Missing script|No test(s| files)? found|no tests ran|collected 0 items"
+ASSERT_RE='Assertion(Failed)?Error|^E +assert |expect\((received|jest\.fn|element)|--- FAIL'
+red_invalid() {  # <exit> <log>
+  local out
+  case "$1" in 126|127) echo "command could not run (exit $1)"; return;; esac
+  out=$(LC_ALL=C sed $'s/\x1b\\[[0-9;]*m//g' "$2")
+  grep -qE "$ASSERT_RE" <<< "$out" && return
+  grep -m1 -E "$LOAD_RE" <<< "$out" | cut -c1-200
+}
+FIXJSON=null
+if [ "$FIX" = 1 ]; then
+  CHANGED=$(git -C "$ROOT" status --porcelain --untracked-files=all --no-renames 2>/dev/null \
+            | cut -c4- | sed 's/^"//; s/"$//' | grep -vxE '\.claude-verified')
+  TESTS=$(printf '%s\n' "$CHANGED" | grep -E "$TEST_RE")
+  SRC=$(printf '%s\n' "$CHANGED" | grep -vE "$TEST_RE" | grep -v '^$')
+  [ -n "$TESTS" ] || { echo "✗ prove-tests --fix: no changed test file. Add the regression test first." >&2; exit 2; }
+  [ -n "$SRC" ]   || { echo "✗ prove-tests --fix: no changed non-test file, so there is no fix to revert." >&2; exit 2; }
+  BK=$(mktemp -d "${TMPDIR:-/tmp}/prove-fix.XXXXXX")
+  restore() {
+    while IFS= read -r f; do
+      [ -z "$f" ] && continue
+      rm -f "$ROOT/$f"
+      if [ -e "$BK/tree/$f" ] || [ -L "$BK/tree/$f" ]; then mkdir -p "$ROOT/$(dirname "$f")"; cp -pP "$BK/tree/$f" "$ROOT/$f"; fi
+    done <<< "$SRC"
+    rm -rf "$BK"
+  }
+  # Back everything up before the traps exist: restore() deletes any file with no backup, so an
+  # interrupt halfway through the copy would delete work.
+  while IFS= read -r f; do
+    if [ -e "$ROOT/$f" ] || [ -L "$ROOT/$f" ]; then
+      mkdir -p "$BK/tree/$(dirname "$f")" && cp -pP "$ROOT/$f" "$BK/tree/$f" \
+        || { echo "✗ prove-tests --fix: could not back up $f; nothing was changed." >&2; exit 2; }
+    fi
+  done <<< "$SRC"
+  trap 'restore; trap - EXIT; exit 130' INT TERM
+  trap restore EXIT
+  while IFS= read -r f; do
+    rm -f "$ROOT/$f"
+    mode=$(git -C "$ROOT" ls-tree HEAD -- "$f" | cut -d' ' -f1)
+    [ -n "$mode" ] || continue
+    mkdir -p "$ROOT/$(dirname "$f")"
+    if [ "$mode" = 120000 ]; then ln -s "$(git -C "$ROOT" show "HEAD:$f")" "$ROOT/$f"
+    else git -C "$ROOT" show "HEAD:$f" > "$ROOT/$f"; [ "$mode" = 100755 ] && chmod +x "$ROOT/$f"; fi
+  done <<< "$SRC"
+  echo "▶ prove-tests --fix: red run on pre-fix code ($(printf '%s\n' "$SRC" | wc -l | tr -d ' ') file(s) reverted): $CMD" >&2
+  (eval "$CMD") > "$LOG" 2>&1   # subshell: a `cd` in the command must not move this script
+  RED_EXIT=$?
+  RED_SHA=$(sha "$LOG")
+  RED_INVALID=""
+  [ "$RED_EXIT" != 0 ] && RED_INVALID=$(red_invalid "$RED_EXIT" "$LOG")
+  restore; trap - EXIT INT TERM
+  FIXJSON=$(jq -nc --argjson e "$RED_EXIT" --arg s "$RED_SHA" \
+    --argjson t "$(printf '%s\n' "$TESTS" | jq -R . | jq -sc .)" \
+    --argjson r "$(printf '%s\n' "$SRC" | jq -R . | jq -sc .)" \
+    --arg i "$RED_INVALID" \
+    '{red_exit:$e, red_sha256:$s, tests:$t, reverted:$r} + (if $i != "" then {red_invalid:$i} else {} end)')
+  if [ "$RED_EXIT" = 0 ]; then
+    echo "✗ the tests PASS on the pre-fix code, so they do not catch the bug. Write a test that fails without the fix." >&2
+  elif [ -n "$RED_INVALID" ]; then
+    echo "✗ the red run (exit $RED_EXIT) never tested the bug: $RED_INVALID" >&2
+    echo "  Make the test load on the pre-fix code and fail on the wrong behavior (call an entry point that already existed)." >&2
+  else
+    echo "✓ red run failed as required (exit $RED_EXIT); tree restored." >&2
+  fi
+  : > "$LOG"
+fi
+
+FP="${TREE_FINGERPRINT:-$HOME/.claude/hooks/tree-fingerprint.sh}"
+TREE_BEFORE=$("$FP" "$ROOT") || true   # empty outside a git repo
 echo "▶ prove-tests: $CMD" >&2
 set +e
 eval "$CMD" 2>&1 | tee "$LOG"
@@ -29,19 +115,29 @@ set -e 2>/dev/null || true
 HASH=$(shasum -a 256 "$LOG" 2>/dev/null | awk '{print $1}')
 [ -z "$HASH" ] && HASH=$(sha256sum "$LOG" 2>/dev/null | awk '{print $1}')
 STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Taken after the run, so tests that write snapshots do not invalidate their own evidence.
+TREE=$("$FP" "$ROOT") || true
+[ "$TREE" = "$TREE_BEFORE" ] || echo "⚠ prove-tests: files changed during the run. If you edited code meanwhile, run this again." >&2
 
 jq -nc --arg cmd "$CMD" --argjson exit "$EXIT" --arg sha "$HASH" \
        --arg at "$STAMP" --arg head "$(git rev-parse HEAD 2>/dev/null || echo none)" \
-       '{cmd:$cmd, exit:$exit, sha256:$sha, at:$at, head:$head}' > "$MARK"
+       --argjson fix "$FIXJSON" --arg tree "$TREE" \
+       '{cmd:$cmd, exit:$exit, sha256:$sha, at:$at, head:$head, tree:$tree} + (if $fix then {fix:$fix} else {} end)' > "$MARK"
 rm -f "$LOG"
 
 if [ "$EXIT" = "0" ]; then
   echo "✓ evidence written: $MARK (exit 0, sha ${HASH:0:12}…)" >&2
+  # 2026-12-19: 26 sessions in a week had a first commit denied for this line alone.
+  echo "  Next: the commit body needs a line \`Deviations: none\`, or what departed from the plan and why." >&2
 else
   echo "✗ tests failed (exit $EXIT) — evidence records the failure; commit gate will block." >&2
 fi
-# Ensure the marker isn't accidentally committed
-if [ -f "$ROOT/.gitignore" ] && ! grep -qxF '.claude-verified' "$ROOT/.gitignore"; then
-  echo '.claude-verified' >> "$ROOT/.gitignore"
+# Keep the marker out of commits via the local exclude file, never the tracked .gitignore.
+# --git-path resolves to the shared exclude file in linked worktrees too.
+EXCLUDE=$(git -C "$ROOT" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null) || true
+if [ -n "$EXCLUDE" ] && ! grep -qxF '.claude-verified' "$EXCLUDE" 2>/dev/null; then
+  mkdir -p "$(dirname "$EXCLUDE")"
+  echo '.claude-verified' >> "$EXCLUDE"
 fi
+[ "$FIX" = 1 ] && { [ "$RED_EXIT" = 0 ] || [ -n "$RED_INVALID" ]; } && exit 1
 exit "$EXIT"
