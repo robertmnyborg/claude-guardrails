@@ -12,6 +12,7 @@ Each hook here started as a prose rule that failed, and each one has a dated not
 | `secret-command-guard.sh` | PreToolUse Bash | blocks commands with a literal credential | three secret leaks before it shipped |
 | `push-secret-gate.sh` + `git/pre-push` | PreToolUse Bash, git | blocks `git push` of commits holding a secret | the earlier scan missed punctuation-heavy passwords |
 | `commit-evidence-gate.sh` | PreToolUse Bash | blocks `git commit` without a passing test run on the current code, a `Deviations:` line, or (for `fix:` commits) a test that failed before the fix | "tests pass" was a claim, not evidence |
+| `agy-review-gate.py` + `skills/agy-review` | PreToolUse Bash | blocks `gh pr create` on code no second model has reviewed | on 24 real bugs, Claude caught 65%, Claude twice 67%, Claude plus Gemini 77% |
 | `handoff-guard.py` | Stop | blocks once when a reply hands the user a free lookup | 163 fires in its first 5 weeks; 98 of 148 later blocks only reworded the reply, so it now skips requests for approval |
 | `context-checkpoint-guard.py` | Stop | blocks once per project per session when project files changed but its `CONTEXT.md` did not, and once per merge or sent message newer than the notes | 59 of 166 project folders had no `CONTEXT.md` |
 | `session-age-guard.sh` | UserPromptSubmit | tells the model to warn the user about context size | 3 sessions ran 2.7 to 4.8 more days after a silent warning |
@@ -28,9 +29,12 @@ Requirements: bash, jq, perl, python3, git. `gitleaks` for directory scans and t
 
 1. Copy the hooks: `mkdir -p ~/.claude/hooks && cp hooks/*.sh hooks/*.py ~/.claude/hooks/`.
 2. Copy the helpers to a directory on your PATH: `cp bin/* ~/bin/`.
+   Optional, for the second-model review: `mkdir -p ~/.claude/skills && cp -R skills/agy-review ~/.claude/skills/`. It needs Google's Antigravity CLI (`agy`), signed in.
 3. Install the global git pre-push gate: `mkdir -p ~/.config/git/hooks && cp hooks/git/pre-push ~/.config/git/hooks/ && git config --global core.hooksPath ~/.config/git/hooks`.
 4. Merge the snippet below into the `hooks` key of `~/.claude/settings.json`.
 5. Run `bash tests/run-all.sh` to confirm the scripts work on your machine.
+
+The snippet leaves out `agy-review-gate.py`, because it blocks every code PR until `agy` is set up. To turn it on, add `python3 $HOME/.claude/hooks/agy-review-gate.py` to the Bash list.
 
 Skip any hook you do not want. Each one is independent, except that the two secret hooks need `secret-scan`, and `commit-evidence-gate.sh` needs `prove-tests` and `tree-fingerprint.sh`. Upgrading from an earlier copy: replace `prove-tests` and the commit gate together, because the gate rejects markers the old `prove-tests` wrote.
 
@@ -86,6 +90,8 @@ Skip any hook you do not want. Each one is independent, except that the two secr
 | `SUBAGENT_CTX_LIMIT` | `250000` | subagent-context-guard |
 | `CLAUDE_VISUAL_GATE` | `warn` (`block`, `off`) | commit-evidence-gate |
 | `VISUAL_GATE_LOG` | `~/.claude/hooks/visual-gate.log` | commit-evidence-gate |
+| `CLAUDE_AGY_GATE` | on (`off`) | agy-review-gate |
+| `AGY_REVIEW_STATE` / `AGY_GATE_LOG` | `~/.claude/state/agy-review` / `~/.claude/hooks/agy-review-gate.log` | agy-review, agy-review-gate |
 | `HANDOFF_GUARD_LOG` | `~/.claude/hooks/handoff-guard.log` | handoff-guard |
 | `CHECKPOINT_ROOT` / `CHECKPOINT_FILE` / `CHECKPOINT_SKIP` / `CHECKPOINT_LOG` | `~/Projects` / `CONTEXT.md` / none / `~/.claude/hooks/context-checkpoint-guard.log` | context-checkpoint-guard |
 | `SESSION_GUARD_SIZE_MB` / `_NOTIFY_MB` / `_REWARN_HOURS` | `3` / `8` / `6` | session-age-guard |
@@ -150,6 +156,21 @@ Fixes the header records:
 { "base_url": "http://localhost:3000", "routes": ["/", "/settings"], "stress": true }
 ```
 
+### agy-review + agy-review-gate
+
+The skill sends the diff to a second model, then has Claude check each finding against the code. The hook blocks `gh pr create` until that review has run on `HEAD` or one of its last 4 parents. Docs-only PRs pass, and `# skip-agy: <why>` in the command skips it with a logged reason.
+
+I took 24 real bugs from my own repos: Claude-written commits that a later commit fixed. Each reviewer saw only the diff, twice.
+
+| Setup | Bugs caught |
+|---|---|
+| Gemini (`agy`) alone | 46% |
+| Claude alone | 65% |
+| Claude twice | 67% |
+| Claude + Gemini | 77% |
+
+The precision of the extra findings is unmeasured, so `verdict.sh` keeps a tally on your own code. The script sends your diff and commit messages to Google.
+
 ### handoff-guard
 
 A Stop hook. If the last 600 characters of the reply hand the user a step ("Next action:", "reply X and I'll...", "want me to ...?"), it blocks the stop once. The block tells the model to run the step if it is read-only, free, and under 10 minutes, and otherwise to stop without more output. `stop_hook_active` prevents a loop.
@@ -208,7 +229,7 @@ Replace these with your own skills. Each rule should name the false fire it acce
 bash tests/run-all.sh
 ```
 
-This runs 122 cases: 27 for the secret scanner, 50 for the commit gate and `prove-tests`, and 45 for the other hooks. After you change `secret-scan`, add the line that motivated the change to `clean.txt` or `dirty.enc` (ROT13 plus line reversal; see `run.sh`, so the fake secrets do not trip push protection) before you change the regex.
+This runs 128 cases: 27 for the secret scanner, 50 for the commit gate and `prove-tests`, and 51 for the other hooks. After you change `secret-scan`, add the line that motivated the change to `clean.txt` or `dirty.enc` (ROT13 plus line reversal; see `run.sh`, so the fake secrets do not trip push protection) before you change the regex.
 
 ## Design rules these hooks follow
 
